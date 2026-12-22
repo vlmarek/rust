@@ -18,6 +18,85 @@ fn test_self_exe_path() {
 }
 
 #[test]
+#[cfg(any(target_os = "solaris", target_os = "illumos"))]
+fn current_exe_hard_link() {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    const CHILD_PATH: &str = "RUST_STD_TEST_CURRENT_EXE_HARD_LINK";
+    if let Some(expected) = var_os(CHILD_PATH) {
+        assert_eq!(current_exe().unwrap(), PathBuf::from(expected));
+        return;
+    }
+
+    for alias in ["alias", "deps/alias"] {
+        let temp = common::tmpdir();
+        let directory = fs::canonicalize(temp.path()).unwrap();
+        let child = directory.join("program");
+        fs::copy(current_exe().unwrap(), &child).unwrap();
+
+        let alias = directory.join(alias);
+        fs::create_dir_all(alias.parent().unwrap()).unwrap();
+        fs::hard_link(&child, &alias).unwrap();
+
+        let output = Command::new(&child)
+            .args(["--exact", "current_exe_hard_link", "--nocapture"])
+            .env(CHILD_PATH, &child)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+    }
+}
+
+#[test]
+#[cfg(any(target_os = "solaris", target_os = "illumos"))]
+fn current_exe_fallback() {
+    use std::fs;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    const CHILD_PATH: &str = "RUST_STD_TEST_CURRENT_EXE_FALLBACK";
+    const MODE: &str = "RUST_STD_TEST_CURRENT_EXE_MODE";
+    if let Some(expected) = var_os(CHILD_PATH) {
+        let mut expected = PathBuf::from(expected);
+        match var(MODE).unwrap().as_str() {
+            "relative" => {}
+            "chdir" => set_current_dir(expected.parent().unwrap().join("other")).unwrap(),
+            "rename" | "replace" => {
+                let renamed = expected.with_file_name("renamed");
+                fs::rename(&expected, &renamed).unwrap();
+                if var(MODE).unwrap() == "replace" {
+                    fs::write(&expected, b"other").unwrap();
+                }
+                expected = renamed;
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(current_exe().unwrap(), expected);
+        return;
+    }
+
+    for mode in ["relative", "chdir", "rename", "replace"] {
+        let temp = common::tmpdir();
+        let directory = fs::canonicalize(temp.path()).unwrap();
+        let child = directory.join("program");
+        fs::copy(current_exe().unwrap(), &child).unwrap();
+        fs::create_dir(directory.join("other")).unwrap();
+        fs::write(directory.join("other/program"), b"other").unwrap();
+
+        let output = Command::new("./program")
+            .current_dir(&directory)
+            .args(["--exact", "current_exe_fallback", "--nocapture"])
+            .env(CHILD_PATH, &child)
+            .env(MODE, mode)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{mode}: {output:?}");
+    }
+}
+
+#[test]
 fn test() {
     assert!(!Path::new("test-path").is_absolute());
 

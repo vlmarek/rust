@@ -314,22 +314,36 @@ pub fn current_exe() -> io::Result<PathBuf> {
 
 #[cfg(any(target_os = "solaris", target_os = "illumos"))]
 pub fn current_exe() -> io::Result<PathBuf> {
-    if let Ok(path) = crate::fs::read_link("/proc/self/path/a.out") {
-        Ok(path)
-    } else {
-        unsafe {
-            let path = libc::getexecname();
-            if path.is_null() {
-                Err(io::Error::last_os_error())
-            } else {
-                let filename = CStr::from_ptr(path).to_bytes();
-                let path = PathBuf::from(<OsStr as OsStrExt>::from_bytes(filename));
+    let exec_path = unsafe {
+        let path = libc::getexecname();
+        if path.is_null() {
+            Err(io::Error::last_os_error())
+        } else {
+            let filename = CStr::from_ptr(path).to_bytes();
+            let path = PathBuf::from(<OsStr as OsStrExt>::from_bytes(filename));
 
-                // Prepend a current working directory to the path if
-                // it doesn't contain an absolute pathname.
-                if filename[0] == b'/' { Ok(path) } else { getcwd().map(|cwd| cwd.join(path)) }
-            }
+            // Prepend a current working directory to the path if
+            // it doesn't contain an absolute pathname.
+            if path.is_absolute() { Ok(path) } else { getcwd().map(|cwd| cwd.join(path)) }
         }
+    };
+
+    match crate::fs::read_link("/proc/self/path/a.out") {
+        Ok(proc_path) => {
+            if let Ok(exec_path) = exec_path {
+                let same_file = crate::fs::metadata(&exec_path)
+                    .and_then(|exe| {
+                        let running = crate::fs::metadata("/proc/self/object/a.out")?;
+                        Ok((exe.dev(), exe.ino()) == (running.dev(), running.ino()))
+                    })
+                    .unwrap_or(false);
+                if same_file {
+                    return Ok(exec_path);
+                }
+            }
+            Ok(proc_path)
+        }
+        Err(_) => exec_path,
     }
 }
 
